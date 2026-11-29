@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tumbleworks — a physics sandbox</title>
+<title>Crashyard — a physics sandbox</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #20242e;
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -26,18 +26,21 @@
     background: #181b23; color: #f2f4f7; font-size: 14px; }
   #score { font-weight: 700; color: #ffd94d; }
   #best { color: #a9b0bf; }
-  #hint { color: #a9b0bf; font-style: italic; }
+  #blurb { color: #a9b0bf; font-style: italic; }
+  #hint { color: #a9b0bf; }
   #stage { flex: 1; position: relative; min-height: 0; }
   #game { position: absolute; inset: 0; width: 100%; height: 100%; display: block;
     touch-action: none; cursor: crosshair; }
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden;
     clip-path: inset(50%); white-space: nowrap; }
+  #help { padding: 4px 14px; background: #20242e; color: #a9b0bf; font-size: 12px; }
+  #help b { color: #f2f4f7; }
 </style>
 </head>
 <body>
 <div id="app">
   <div id="topbar">
-    <div id="logo">TUMBLE<span>WORKS</span></div>
+    <div id="logo">CRASH<span>YARD</span></div>
     <div id="toolbar" role="toolbar" aria-label="Build tools"></div>
     <select id="challenge" aria-label="Challenge"></select>
     <label class="slider">Gravity <input id="gravity" type="range" min="0" max="2400" value="980" step="20"> <span id="gravity-val">100%</span></label>
@@ -46,17 +49,20 @@
     <button id="slow-btn" class="action" type="button">Slow-mo</button>
     <button id="undo-btn" class="action" type="button">Undo</button>
     <button id="clear-btn" class="action" type="button">Clear</button>
+    <button id="egg-btn" class="action" type="button">🥚 Drop egg</button>
     <button id="sound-btn" class="action" type="button">🔊 Sound</button>
   </div>
   <div id="hud">
     <span id="score">Parts: 0</span>
     <span id="best">Best: 0</span>
+    <span id="blurb"></span>
     <span id="hint"></span>
   </div>
   <div id="stage">
-    <canvas id="game" aria-label="Tumbleworks physics sandbox: build with balls, boxes, planks, ropes and springs, then watch it tumble"></canvas>
+    <canvas id="game" aria-label="Crashyard physics sandbox: build with balls, crates, planks, ropes, sand, water and TNT, then watch it crash"></canvas>
     <p id="status" role="status" aria-live="polite"></p>
   </div>
+  <div id="help"><b>Keys:</b> 1–0 / Q–P tools · Space pause · S slow-mo · Z undo · C clear · R restart · ← → drive the cart · Drag a ball for a bigger one · Drag a fan to aim it</div>
 </div>
 <script type="module" src="./src/main.js"></script>
 </body>

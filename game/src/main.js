@@ -1,5 +1,5 @@
-// Tumbleworks — the entry point: game loop, toolbar wiring, keyboard
-// shortcuts and the HUD. The physics lives in physics.js, the world in
+// Crashyard — the entry point: game loop, toolbar wiring, keyboard
+// shortcuts and the HUD. The physics lives in engine.js, the world in
 // world.js, the tools in tools.js, the drawing in render.js.
 
 import { FIELD, STEP, CHALLENGES, BEST_KEY, GRAVITY, WIND } from './config.js';
@@ -10,7 +10,6 @@ import { Effects } from './effects.js';
 import { applyShot } from './shots.js';
 
 const canvas = document.getElementById('game');
-const statusEl = document.getElementById('status');
 const toolbarEl = document.getElementById('toolbar');
 const challengeEl = document.getElementById('challenge');
 const scoreEl = document.getElementById('score');
@@ -20,33 +19,71 @@ const windEl = document.getElementById('wind');
 const gravityValEl = document.getElementById('gravity-val');
 const windValEl = document.getElementById('wind-val');
 const hintEl = document.getElementById('hint');
+const blurbEl = document.getElementById('blurb');
+const statusEl = document.getElementById('status');
 
-const world = new World();
-const renderer = new Renderer(canvas);
 const effects = new Effects();
-const tools = new ToolController(world, effects, {
-  onSpawn: () => {},
-  onBomb: () => {},
-  onErase: () => {},
+const world = new World({
+  onWin: (text) => {
+    effects.win();
+    effects.celebrate(FIELD.width, FIELD.height);
+    saveBest();
+    updateHud();
+    statusEl.textContent = text;
+  },
+  onScore: () => updateHud(),
+  onExplode: (x, y, radius) => {
+    effects.explosion();
+    effects.burst(x, y, '#ff7a3d', 22, 380);
+    effects.burst(x, y, '#3a3a44', 12, 240);
+    effects.ring(x, y, '#ffd94d');
+    renderer.addShake(12);
+  },
+  onShatter: (x, y) => {
+    effects.shatter();
+    effects.burst(x, y, '#bfe8ff', 10, 260);
+  },
 });
+const renderer = new Renderer(canvas);
+const tools = new ToolController(world, {
+  onSpawn: () => effects.pop(),
+  onBomb: (x, y, radius) => {
+    effects.explosion();
+    effects.burst(x, y, '#ff7a3d', 22, 380);
+    effects.ring(x, y, '#ffd94d');
+    renderer.addShake(12);
+  },
+  onErase: () => effects.pop(),
+  onSpring: () => effects.boing(),
+});
+
+// Throttled impact sounds: at most one thud every 70 ms.
+let lastThud = 0;
+world.engine.onImpact = (x, y, speed) => {
+  const now = performance.now();
+  if (now - lastThud > 70) {
+    lastThud = now;
+    effects.thud(speed);
+  }
+  if (speed > 14) effects.burst(x, y, '#ffffff', 4, 120);
+};
 
 let paused = false;
 let slowmo = false;
-let showWin = false;
 let bestScores = loadBest();
-/** Held movement keys, for driving the cart. */
 const heldKeys = new Set();
 
 const params = new URLSearchParams(location.search);
 const isShot = applyShot(world, effects, params);
 if (!isShot) {
   world.setChallenge('free', 7);
-  showWin = false;
 }
 
 buildToolbar();
 buildChallengeSelect();
 updateHud();
+resize();
+window.addEventListener('resize', resize);
 
 function loadBest() {
   try {
@@ -58,10 +95,19 @@ function loadBest() {
 
 function saveBest() {
   try {
+    const cur = bestScores[world.challenge] ?? 0;
+    if (world.score > cur) bestScores[world.challenge] = world.score;
+    if (world.won) bestScores[world.challenge + ':win'] = 1;
     localStorage.setItem(BEST_KEY, JSON.stringify(bestScores));
   } catch {
-    // Private mode or no storage: best scores just do not persist.
+    // Private mode: best scores just do not persist.
   }
+}
+
+function resize() {
+  const stage = document.getElementById('stage');
+  const rect = stage.getBoundingClientRect();
+  renderer.resize(rect.width, rect.height, Math.min(2, window.devicePixelRatio || 1));
 }
 
 function buildToolbar() {
@@ -73,6 +119,7 @@ function buildToolbar() {
     button.title = tool.hint;
     button.dataset.tool = tool.id;
     button.addEventListener('click', () => {
+      effects.ensureAudio();
       tools.setTool(tool.id);
       hintEl.textContent = tool.hint;
       for (const el of toolbarEl.querySelectorAll('.tool')) {
@@ -90,14 +137,20 @@ function buildToolbar() {
     slowmo = !slowmo;
     document.getElementById('slow-btn').classList.toggle('active', slowmo);
   });
-  wireButton('undo-btn', () => tools.world.undo());
+  wireButton('undo-btn', () => world.undo());
   wireButton('clear-btn', () => {
     world.clearBuild();
-    if (world.challenge !== 'free') world.setChallenge(world.challenge, world.seed);
+    world.setChallenge(world.challenge, world.seed);
+    updateHud();
   });
   wireButton('sound-btn', () => {
+    effects.ensureAudio();
     effects.muted = !effects.muted;
     document.getElementById('sound-btn').textContent = effects.muted ? '🔇 Muted' : '🔊 Sound';
+  });
+  wireButton('egg-btn', () => {
+    world.dropEgg();
+    updateHud();
   });
   gravityEl.addEventListener('input', () => {
     world.engine.gravity = Number(gravityEl.value);
@@ -120,145 +173,121 @@ function buildChallengeSelect() {
     option.textContent = challenge.name;
     challengeEl.appendChild(option);
   }
-  challengeEl.value = world.challenge;
   challengeEl.addEventListener('change', () => {
+    world.clearBuild();
     world.setChallenge(challengeEl.value, 7);
-    paused = false;
-    showWin = false;
-    document.getElementById('pause-btn').textContent = '⏸ Pause';
-    hintEl.textContent = CHALLENGES[challengeEl.value].blurb;
     updateHud();
   });
-  hintEl.textContent = CHALLENGES[world.challenge].blurb;
 }
 
 function updateHud() {
   const challenge = CHALLENGES[world.challenge];
-  const label =
+  blurbEl.textContent = challenge.blurb;
+  // Keep the dropdown in sync when the challenge changes programmatically
+  // (a screenshot scene or a reset), not just when the player picks one.
+  if (challengeEl.value !== world.challenge) challengeEl.value = world.challenge;
+  const scoreLabel =
     world.challenge === 'tower'
-      ? `Height: ${world.score} px`
-      : world.challenge === 'bridge'
-        ? `Distance: ${world.score} px`
-        : world.challenge === 'knockdown'
-          ? `Toppled: ${world.score} / ${world.knockdownHomes.size}`
-          : `Parts: ${world.engine.bodies.length}`;
-  scoreEl.textContent = label;
+      ? `Height: ${world.score}px`
+      : world.challenge === 'knockdown'
+        ? `Toppled: ${world.score}/${world.knockdownHomes.size}`
+        : world.challenge === 'free'
+          ? `Parts: ${world.engine.bodies.length}`
+          : `Score: ${world.score}`;
+  scoreEl.textContent = world.won ? `🏆 ${world.winText}` : scoreLabel;
   const best = bestScores[world.challenge] ?? 0;
-  bestEl.textContent = `Best: ${best}${world.challenge === 'tower' || world.challenge === 'bridge' ? ' px' : ''}`;
-  statusEl.textContent = `${challenge.name}. ${challenge.blurb} ${label}.`;
+  const wonBefore = bestScores[world.challenge + ':win'] ? ' • 🏆 won before' : '';
+  bestEl.textContent = `Best: ${best}${wonBefore}`;
+  hintEl.textContent = hintEl.textContent || 'Pick a tool, then click or drag on the field.';
 }
 
-function onPointer(clientX, clientY) {
-  return renderer.toField(clientX, clientY);
+// ---- pointer input: screen pixels become field coordinates ----
+
+function toField(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const sx = (clientX - rect.left - renderer.ox) / renderer.scale;
+  const sy = (clientY - rect.top - renderer.oy) / renderer.scale;
+  return { x: sx, y: sy };
 }
 
-canvas.addEventListener('pointerdown', (event) => {
-  canvas.setPointerCapture(event.pointerId);
-  const p = onPointer(event.clientX, event.clientY);
-  tools.pointerDown(p.x, p.y);
+canvas.addEventListener('pointerdown', (e) => {
+  effects.ensureAudio();
+  canvas.setPointerCapture(e.pointerId);
+  const { x, y } = toField(e.clientX, e.clientY);
+  tools.pointerDown(x, y);
 });
-canvas.addEventListener('pointermove', (event) => {
-  const p = onPointer(event.clientX, event.clientY);
-  tools.pointerMove(p.x, p.y);
+canvas.addEventListener('pointermove', (e) => {
+  const { x, y } = toField(e.clientX, e.clientY);
+  tools.pointerMove(x, y);
 });
-canvas.addEventListener('pointerup', (event) => {
-  const p = onPointer(event.clientX, event.clientY);
-  tools.pointerUp(p.x, p.y);
+canvas.addEventListener('pointerup', (e) => {
+  const { x, y } = toField(e.clientX, e.clientY);
+  tools.pointerUp(x, y);
 });
-canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+canvas.addEventListener('pointercancel', () => {
+  tools.down = false;
+  tools.releaseGrab();
+});
 
-window.addEventListener('keydown', (event) => {
-  heldKeys.add(event.key);
-  if (event.key === ' ') {
-    event.preventDefault();
+// ---- keyboard ----
+
+const TOOL_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
+window.addEventListener('keydown', (e) => {
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+  heldKeys.add(e.key.toLowerCase());
+  const idx = TOOL_KEYS.indexOf(e.key.toLowerCase());
+  if (idx >= 0 && idx < TOOLS.length) {
+    const tool = TOOLS[idx];
+    tools.setTool(tool.id);
+    hintEl.textContent = tool.hint;
+    for (const el of toolbarEl.querySelectorAll('.tool')) {
+      el.classList.toggle('active', el.dataset.tool === tool.id);
+    }
+  } else if (e.key === ' ') {
+    e.preventDefault();
     paused = !paused;
     document.getElementById('pause-btn').textContent = paused ? '▶ Resume' : '⏸ Pause';
-  } else if (event.key === 'r' || event.key === 'R') {
-    world.setChallenge(world.challenge, world.seed);
-    showWin = false;
-  } else if ((event.ctrlKey || event.metaKey) && event.key === 'z') {
-    event.preventDefault();
+  } else if (e.key.toLowerCase() === 's') {
+    slowmo = !slowmo;
+    document.getElementById('slow-btn').classList.toggle('active', slowmo);
+  } else if (e.key.toLowerCase() === 'z') {
     world.undo();
-  } else if (event.key >= '1' && event.key <= '9') {
-    const tool = TOOLS[Number(event.key) - 1];
-    if (tool) {
-      tools.setTool(tool.id);
-      for (const el of toolbarEl.querySelectorAll('.tool')) {
-        el.classList.toggle('active', el.dataset.tool === tool.id);
-      }
-    }
-  }
-});
-
-window.addEventListener('keyup', (event) => {
-  heldKeys.delete(event.key);
-});
-
-/** Drive the bridge cart: a steady nudge on the WHEEL particles only, while
- * a movement key is held, so the player can actually cross their bridge.
- * Only a wheel touching something drives: a wheel spinning in mid-air gives
- * no thrust, so the cart cannot fly across the pit without a bridge. The
- * box is dragged along by its axles, and the push is too weak to climb the
- * pit wall — without a bridge the cart stays in the pit. */
-function driveCart(dt) {
-  const left = heldKeys.has('ArrowLeft') || heldKeys.has('a') || heldKeys.has('A');
-  const right = heldKeys.has('ArrowRight') || heldKeys.has('d') || heldKeys.has('D');
-  if (!left && !right) return;
-  const cart = world.engine.bodies.find((b) => b.kind === 'cart');
-  if (!cart) return;
-  const speed = 140 * dt;
-  for (const p of cart.data.wheelParticles ?? []) {
-    if (!p.resting) continue;
-    p.px += right ? -speed : speed;
-  }
-}
-
-function resize() {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  renderer.resize(window.innerWidth, window.innerHeight, dpr);
-}
-window.addEventListener('resize', resize);
-resize();
-
-let last = performance.now();
-let accumulator = 0;
-let fanfarePlayed = false;
-
-function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  if (!isShot) {
-    if (!paused) {
-      driveCart(dt);
-      accumulator += slowmo ? dt * 0.35 : dt;
-      while (accumulator >= STEP) {
-        world.engine.step();
-        accumulator -= STEP;
-      }
-    }
-    effects.update(dt);
-    // Impact sounds and dust from the engine's own report.
-    for (const impact of world.engine.impacts) {
-      effects.thud(impact.strength);
-      if (impact.strength > 0.55) effects.dust(impact.x, impact.y, 3);
-    }
-    world.engine.impacts.length = 0;
-    world.updateChallenge();
-    const best = bestScores[world.challenge] ?? 0;
-    if (world.score > best) {
-      bestScores[world.challenge] = world.score;
-      saveBest();
-    }
-    if (world.won && !fanfarePlayed) {
-      fanfarePlayed = true;
-      showWin = true;
-      effects.fanfare();
-      effects.floater(FIELD.width / 2, 240, world.winText);
-    }
-    if (!world.won) fanfarePlayed = false;
+  } else if (e.key.toLowerCase() === 'c') {
+    world.clearBuild();
+    world.setChallenge(world.challenge, world.seed);
+    updateHud();
+  } else if (e.key.toLowerCase() === 'r') {
+    world.clearBuild();
+    world.setChallenge(world.challenge, world.seed);
     updateHud();
   }
-  renderer.draw(world, tools, effects, { showWin });
+});
+window.addEventListener('keyup', (e) => heldKeys.delete(e.key.toLowerCase()));
+
+// ---- main loop: fixed steps, decoupled from the display rate ----
+
+let last = performance.now();
+let acc = 0;
+
+function frame(now) {
   requestAnimationFrame(frame);
+  let dt = (now - last) / 1000;
+  last = now;
+  if (dt > 0.1) dt = 0.1;
+  if (!paused) {
+    if (heldKeys.has('arrowleft') || heldKeys.has('a')) world.driveCart(-1);
+    if (heldKeys.has('arrowright') || heldKeys.has('d')) world.driveCart(1);
+    acc += dt * (slowmo ? 0.35 : 1);
+    let steps = 0;
+    while (acc >= STEP && steps < 5) {
+      world.update();
+      acc -= STEP;
+      steps++;
+    }
+    if (steps === 5) acc = 0;
+    effects.update();
+  }
+  renderer.draw(world, effects, tools, now / 1000);
 }
+
 requestAnimationFrame(frame);
